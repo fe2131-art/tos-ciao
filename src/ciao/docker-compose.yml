@@ -1,0 +1,154 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Ciao HTTP(S) uptime monitor,
+    # packaged unmodified from the
+    # upstream author's
+    # brotandgames/ciao:1.12.0 Docker
+    # Hub image, version-pinned for
+    # amd64 and arm64 (verified from
+    # the Docker Hub API), not latest.
+    # MIT licensed (upstream LICENSE
+    # bundled verbatim as
+    # upstream-LICENSE.txt); Ciao is a
+    # project of Brot & Games. It
+    # checks HTTP(S) endpoints you
+    # configure on a cron schedule and
+    # shows their status in a web UI
+    # and JSON API, with state in an
+    # internal SQLite database and no
+    # external database. Because it
+    # requests arbitrary URLs from
+    # your NAS, only add endpoints you
+    # own or are allowed to monitor,
+    # and never point it at internal
+    # services you do not intend to
+    # probe (SSRF risk).
+    image: brotandgames/ciao:1.12.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The app data folder's data/data
+    # subfolder is mounted at
+    # /app/db/sqlite and holds
+    # production.sqlite3 plus
+    # basic-auth-password.txt and
+    # secret-key-base.txt (both
+    # generated on first start, mode
+    # 600). An empty folder is safe:
+    # the wrapper below creates the
+    # secrets and Ciao migrates the
+    # database (verified live).
+    # Privacy: checks, results, the
+    # generated password and secret
+    # stay in the app data folder, and
+    # deleting that folder deletes
+    # them (new ones are generated on
+    # the next start). Treat the two
+    # .txt files as secrets.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data/data:/app/db/sqlite
+    # Web UI and API only:
+    # <NAS>:18608 (3000 inside the
+    # container). Authentication,
+    # verified live: upstream Ciao is
+    # unauthenticated unless Basic
+    # Auth is configured, so this
+    # package always enables it. The
+    # user is "ciao" and there is no
+    # default or fixed password; the
+    # wrapper generates a random
+    # password on first start into
+    # data/data/basic-auth-password.txt
+    # (mode 600) in the app data
+    # folder, so read it there to log
+    # in. Unauthenticated and
+    # wrong-password requests are
+    # refused with 401 (verified
+    # live). The Rails SECRET_KEY_BASE
+    # is likewise generated once into
+    # data/data/secret-key-base.txt
+    # (mode 600) and reused across
+    # restarts instead of being
+    # re-randomised on every start.
+    # The connection is unencrypted
+    # HTTP, so use it only on a
+    # trusted LAN and never expose
+    # port 18608 to the internet.
+    ports:
+      - "18608:3000"
+    # No secret is written in this
+    # file: the wrapper below
+    # generates the Basic Auth
+    # password and SECRET_KEY_BASE
+    # into the app data folder and
+    # passes them to Ciao at start.
+    # Third-party API disclosure:
+    # Ciao sends HTTP(S) requests
+    # only to the endpoint URLs you
+    # configure as checks, and sends
+    # no analytics or telemetry.
+    # E-mail (SMTP) and webhook
+    # notifications are optional
+    # upstream features that stay
+    # disabled in this package (no
+    # SMTP settings are configured,
+    # verified live); the Prometheus
+    # /metrics endpoint is likewise
+    # disabled (verified live, 404).
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+    # user: "1000:1000" is the
+    # image's own unprivileged rails
+    # user; Ciao never runs as root.
+    # The entrypoint wrapper only
+    # prepares the app data files
+    # described above (generated
+    # password and secret), exports
+    # them for Ciao, and then runs
+    # the image's own start.sh
+    # unmodified.
+    user: "1000:1000"
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        mkdir -p /app/db/sqlite
+        cd /app/db/sqlite
+        if [ ! -s basic-auth-password.txt ]; then
+          od -An -N24 -tx1 /dev/urandom | tr -d ' \n' > basic-auth-password.txt
+          echo >> basic-auth-password.txt
+        fi
+        if [ ! -s secret-key-base.txt ]; then
+          od -An -N64 -tx1 /dev/urandom | tr -d ' \n' > secret-key-base.txt
+          echo >> secret-key-base.txt
+        fi
+        chmod 600 basic-auth-password.txt secret-key-base.txt
+        BASIC_AUTH_USERNAME=ciao
+        BASIC_AUTH_PASSWORD=$(head -n 1 basic-auth-password.txt | tr -d ' \t\r')
+        SECRET_KEY_BASE=$(head -n 1 secret-key-base.txt | tr -d ' \t\r')
+        export BASIC_AUTH_USERNAME BASIC_AUTH_PASSWORD SECRET_KEY_BASE
+        cd /app
+        exec ./start.sh
+    # Healthcheck: the web UI must
+    # answer on loopback with the
+    # expected 401 Basic Auth
+    # challenge, probed with bash
+    # /dev/tcp (the image ships bash
+    # but no curl, wget or nc;
+    # verified live: exit 0 against
+    # the running server, exit 1
+    # against a wrong port). Ciao
+    # answers in about 10 seconds
+    # (verified live).
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/3000; printf \"GET / HTTP/1.0\\r\\n\\r\\n\" >&3; grep -q 401 <&3'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18608
+    protocol: http
